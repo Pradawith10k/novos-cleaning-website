@@ -112,7 +112,11 @@ input::placeholder{color:#7A7A7A}
 .next.off{background:#2A2A2A;color:#7A7A7A;cursor:not-allowed}
 .next:disabled{opacity:.7}
 @media (prefers-reduced-motion:reduce){.scene img{transition:none}.pulse{animation:none}}
+.embedded .hrow img{display:none}
+.embedded .hrow{justify-content:flex-start}
 </style>
+<script>/* Inside another page (e.g. /estimate) that already shows the logo: hide the form's copy. */
+try { if (window.self !== window.top) document.documentElement.classList.add('embedded'); } catch (e) { document.documentElement.classList.add('embedded'); }</script>
 <script src="/assets/track.js"></script>
 </head>
 <body>
