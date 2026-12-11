@@ -46,3 +46,33 @@
     if (a) window.novosTrack('call');
   }, true);
 })();
+
+/* NOVO'S lead source: runs on every page.
+   Remembers where a visitor came from (ad click, campaign, ad, the outside site that sent them, and
+   the first page they landed on) so the quote form can tag the lead, even if they browse a few pages
+   or come back days later. A new ad click replaces the old one; an ad click is kept for 30 days.
+   The quote form (quote.html) reads this from localStorage "novos_attr". */
+(function () {
+  try {
+    var KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'gclid', 'gbraid', 'wbraid', 'fbclid'];
+    var q = new URLSearchParams(location.search), now = {};
+    KEYS.forEach(function (k) { var v = q.get(k); if (v) now[k] = v.slice(0, 200); });
+    var r = null;
+    try { r = document.referrer ? new URL(document.referrer) : null; } catch (e) {}
+    var outside = r && r.hostname !== location.hostname && !/novoscleans\.com$/.test(r.hostname);
+    if (outside) now.ref = r.origin + r.pathname;
+    var isAd = now.gclid || now.gbraid || now.wbraid || now.fbclid || now.utm_source;
+    var saved = null;
+    try { saved = JSON.parse(localStorage.getItem('novos_attr') || 'null'); } catch (e) {}
+    var fresh = saved && saved.a && (Date.now() - saved.at < 30 * 864e5);
+    // Save when: they came from an ad, or this is their first visit (or the old one expired),
+    // or they arrived from another website and we had nothing better than "came straight here".
+    if (isAd || !fresh || (outside && !(saved.a.utm_source || saved.a.gclid || saved.a.fbclid || saved.a.ref))) {
+      var sameClick = fresh && isAd && (now.gclid || now.fbclid || now.utm_source + '|' + (now.utm_campaign || '')) ===
+        (saved.a.gclid || saved.a.fbclid || saved.a.utm_source + '|' + (saved.a.utm_campaign || ''));
+      // Same ad click carried over to the quote form: keep the page they first landed on.
+      now.landing = (sameClick && saved.a.landing) ? saved.a.landing : location.origin + location.pathname;
+      localStorage.setItem('novos_attr', JSON.stringify({ at: Date.now(), a: now }));
+    }
+  } catch (e) {}
+})();

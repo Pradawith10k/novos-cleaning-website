@@ -140,9 +140,11 @@ try { if (window.self !== window.top) document.documentElement.classList.add('em
    ========================================================= */
 // REQUIRED: paste your Make.com webhook URL here (Make > Webhooks > Custom webhook > Copy address).
 // This is the ONLY place leads go. Leave it empty and every lead is lost.
-// The form POSTs the lead as JSON twice: "partial" right after the contact step,
-// and "submitted" when they hit Submit (see payload() below for every field).
-var WEBHOOK_URL = '';
+// The form POSTs the lead as JSON: "partial" as soon as they've typed a name and a 10-digit phone
+// (again with the rest of their details when they finish the contact step), then "complete"
+// when they hit Submit. Every send carries the same lead_id so Make and HQ treat it as one lead.
+// Make scenario: "NOVOS Leads to Jobber + Slack" -> HQ Leads page + Slack #leads.
+var WEBHOOK_URL = 'https://hook.us2.make.com/rc2jts0vt6hv61aisj6opptkjh3whk5b';
 var PHONE_DISPLAY = '(317) 489-0644';
 var PHONE_LINK = 'tel:+13174890644';
 var ARRIVAL_WINDOWS = ['8–10 AM', '10 AM–12 PM', '12–2 PM', '2–4 PM'];
@@ -210,8 +212,65 @@ var S = {
   beds:'3', baths:'2', sqft:'1,500–2,000', cond:'B',
   biz:'Office', comSqft:'1,000–2,500', rest:'2',
   freq:'Biweekly', extras:{}, slotDay:0, slotWin:ARRIVAL_WINDOWS[0],
-  tlSel:1, doneAt:null, errors:{}, partialSent:false, sending:false
+  tlSel:1, doneAt:null, errors:{}, partialSent:false, contactSent:false, sending:false,
+  leadId: (function () {
+    var id = '';
+    try { id = sessionStorage.getItem('novos_lead_id') || ''; } catch (e) {}
+    if (!id) {
+      id = 'w-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+      try { sessionStorage.setItem('novos_lead_id', id); } catch (e) {}
+    }
+    return id;
+  })()
 };
+
+/* Where the lead came from. Ad links carry utm_*, gclid (Google Ads) or fbclid (Meta); the service
+   pages pass those on to this form. An ad click is remembered for 30 days on this device, so someone
+   who clicks an ad today and books next week still counts for that ad. */
+var ATTR = (function () {
+  var keys = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'gclid', 'gbraid', 'wbraid', 'fbclid', 'ref', 'landing'];
+  var now = {}, saved = null;
+  function grab(params) { keys.forEach(function (k) { var v = params.get(k); if (v && !now[k]) now[k] = v.slice(0, 200); }); }
+  try { grab(new URLSearchParams(location.search)); } catch (e) {}
+  try { if (document.referrer) grab(new URL(document.referrer).searchParams); } catch (e) {}
+  try {
+    var r = document.referrer ? new URL(document.referrer) : null;
+    if (r && !/novoscleans\.com$/.test(r.hostname) && r.hostname !== location.hostname && !now.ref) now.ref = r.origin + r.pathname;
+  } catch (e) {}
+  var isAd = now.gclid || now.gbraid || now.wbraid || now.fbclid || now.utm_source;
+  try { saved = JSON.parse(localStorage.getItem('novos_attr') || 'null'); } catch (e) {}
+  if (isAd) {
+    if (!now.landing && saved && saved.a && saved.a.landing && (saved.a.gclid || saved.a.fbclid || saved.a.utm_source) === (now.gclid || now.fbclid || now.utm_source)) now.landing = saved.a.landing;
+    try { localStorage.setItem('novos_attr', JSON.stringify({ at: Date.now(), a: now })); } catch (e) {}
+    return now;
+  }
+  if (saved && saved.a && Date.now() - saved.at < 30 * 864e5) {
+    var out = {}; keys.forEach(function (k) { out[k] = now[k] || saved.a[k] || ''; }); return out;
+  }
+  return now;
+})();
+function attr(k) { return ATTR[k] || ''; }
+// One plain answer for "where did they come from", matching the sources on the HQ Leads page.
+function leadSource() {
+  var s = attr('utm_source').toLowerCase(), m = attr('utm_medium').toLowerCase(), ref = attr('ref').toLowerCase();
+  if (attr('gclid') || attr('gbraid') || attr('wbraid') || (/google/.test(s) && /cpc|ppc|paid|ad/.test(m))) return 'Google Ads';
+  if (attr('fbclid') || /facebook|instagram|meta|^fb$|^ig$/.test(s)) return (attr('fbclid') || /cpc|ppc|paid|ad/.test(m)) ? 'Meta Ads' : 'Facebook';
+  if (/gbp|business.?profile|maps/.test(s + ' ' + m)) return 'Google Business Profile';
+  if (/thumbtack/.test(s + ref)) return 'Thumbtack';
+  if (/nextdoor/.test(s + ref)) return 'Nextdoor';
+  if (/referral|refer/.test(s + ' ' + m)) return 'Referral';
+  if (/facebook\.com|instagram\.com/.test(ref)) return 'Facebook';
+  return 'Website';
+}
+// The page they landed on before opening this form (e.g. /deep-cleaning), without the query string.
+function landingPage() {
+  if (attr('landing')) return attr('landing');
+  try {
+    var r = document.referrer ? new URL(document.referrer) : null;
+    if (r && (r.hostname === location.hostname || /novoscleans\.com$/.test(r.hostname))) return r.origin + r.pathname;
+  } catch (e) {}
+  return location.origin + location.pathname;
+}
 
 // Prefill from the link, e.g. quote.html?svc=Deep&freq=Biweekly
 // (the website's Book buttons send these so the right clean and plan are already picked).
@@ -505,7 +564,8 @@ function payload(stage) {
   var custom = isCustom(), q = (custom || stage === 'partial') ? null : quote();
   var parts = S.name.trim().split(/\s+/);
   return {
-    stage: stage,                                     // "partial" or "submitted"
+    lead_id: S.leadId,                                // same for every send from this visit
+    stage: stage,                                     // "partial" or "complete"
     submitted_at: new Date().toISOString(),
     first_name: parts[0] || '', last_name: parts.slice(1).join(' '), full_name: S.name.trim(),
     phone: S.phone.trim(), email: S.email.trim(), address: S.street.trim(), city: S.city.trim(), zip: S.zip.trim(),
@@ -524,9 +584,14 @@ function payload(stage) {
     quote_type: custom ? 'custom' : 'instant',
     after_hours: !!afterHours(),
     page_url: location.href,
-    referrer: document.referrer || '',
+    referrer: attr('ref') || document.referrer || '',
+    source: leadSource(),
     utm_source: utm('utm_source'), utm_medium: utm('utm_medium'), utm_campaign: utm('utm_campaign'), utm_content: utm('utm_content'), utm_term: utm('utm_term'),
-    offer: utm('offer'), landing_page: utm('lp'),
+    gclid: attr('gclid') || attr('gbraid') || attr('wbraid'), fbclid: attr('fbclid'),
+    offer: utm('offer'), lp: utm('lp'), landing_page: landingPage(),
+    preferred_date: wantsSlot() ? slotLabel() : S.when,
+    notes: [S.when ? 'Timing: ' + S.when : '', (S.svc === 'Standard' && S.freq) ? 'Plan: ' + S.freq : '', (!isCom() && addonNames().length) ? 'Add-ons: ' + addonNames().join(', ') : '',
+      (q && !custom) ? 'Estimate: $' + Math.round(q.total) : (custom ? 'Custom quote' : '')].filter(Boolean).join(' · '),
     // same values under the old form's field names, so older automations keep working
     name: S.name.trim(), street: S.street.trim(), beds: isCom() ? '' : S.beds, baths: isCom() ? '' : S.baths,
     sqft: isCom() ? S.comSqft : S.sqft, addons: isCom() ? '' : (addonNames().join(', ') || 'None')
@@ -537,7 +602,7 @@ function utm(k) {
   try {
     var v = new URLSearchParams(location.search).get(k);
     if (!v && document.referrer) v = new URL(document.referrer).searchParams.get(k);
-    return v || '';
+    return v || (ATTR && ATTR[k]) || '';
   } catch (e) { return ''; }
 }
 function send(stage) {
@@ -559,11 +624,11 @@ function go(dir) {
   if (S.page === 'svc' && !S.when) return;
   if (S.page === 'contact') {
     if (!validContact()) { render(false); var f = document.querySelector('input.bad'); if (f) f.focus(); return; }
-    if (!S.partialSent) { S.partialSent = true; send('partial'); }
+    if (!S.contactSent) { S.contactSent = true; S.partialSent = true; send('partial'); }
   }
   if (S.page === 'est') {
     S.sending = true; render(false);
-    send('submitted').then(function () {
+    send('complete').then(function () {
       S.sending = false; S.page = 'done'; S.doneAt = Date.now(); S.tlSel = wantsSlot() ? 2 : 1;
       try { var nt = window.novosTrack || (window.parent && window.parent !== window && window.parent.novosTrack); if (nt) nt('lead'); } catch (e) {}
       try { if (window.fbq) window.fbq('track', 'Lead'); else if (window.parent && window.parent !== window && window.parent.fbq) window.parent.fbq('track', 'Lead'); } catch (e) {}
@@ -639,6 +704,12 @@ document.addEventListener('input', function (ev) {
   var f = ev.target.getAttribute && ev.target.getAttribute('data-f'); if (!f) return;
   S[f] = ev.target.value;
   if (f === 'street') acQueue(ev.target.value);
+  if ((f === 'name' || f === 'phone') && !S.partialSent) {
+    clearTimeout(S.partialTimer);
+    S.partialTimer = setTimeout(function () {
+      if (!S.partialSent && S.name.trim().length > 1 && S.phone.replace(/\D/g, '').length >= 10) { S.partialSent = true; send('partial'); }
+    }, 1200);
+  }
   if (S.errors[f]) { delete S.errors[f]; ev.target.classList.remove('bad'); var er = ev.target.parentNode.querySelector('.err'); if (er) er.remove(); }
 });
 document.addEventListener('keydown', function (ev) {
