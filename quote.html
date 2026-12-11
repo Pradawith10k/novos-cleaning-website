@@ -228,7 +228,7 @@ var S = {
    pages pass those on to this form. An ad click is remembered for 30 days on this device, so someone
    who clicks an ad today and books next week still counts for that ad. */
 var ATTR = (function () {
-  var keys = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'gclid', 'gbraid', 'wbraid', 'fbclid', 'ref'];
+  var keys = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'gclid', 'gbraid', 'wbraid', 'fbclid', 'ref', 'landing'];
   var now = {}, saved = null;
   function grab(params) { keys.forEach(function (k) { var v = params.get(k); if (v && !now[k]) now[k] = v.slice(0, 200); }); }
   try { grab(new URLSearchParams(location.search)); } catch (e) {}
@@ -240,6 +240,7 @@ var ATTR = (function () {
   var isAd = now.gclid || now.gbraid || now.wbraid || now.fbclid || now.utm_source;
   try { saved = JSON.parse(localStorage.getItem('novos_attr') || 'null'); } catch (e) {}
   if (isAd) {
+    if (!now.landing && saved && saved.a && saved.a.landing && (saved.a.gclid || saved.a.fbclid || saved.a.utm_source) === (now.gclid || now.fbclid || now.utm_source)) now.landing = saved.a.landing;
     try { localStorage.setItem('novos_attr', JSON.stringify({ at: Date.now(), a: now })); } catch (e) {}
     return now;
   }
@@ -263,6 +264,7 @@ function leadSource() {
 }
 // The page they landed on before opening this form (e.g. /deep-cleaning), without the query string.
 function landingPage() {
+  if (attr('landing')) return attr('landing');
   try {
     var r = document.referrer ? new URL(document.referrer) : null;
     if (r && (r.hostname === location.hostname || /novoscleans\.com$/.test(r.hostname))) return r.origin + r.pathname;

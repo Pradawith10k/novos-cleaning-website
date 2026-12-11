@@ -3,6 +3,11 @@
   "trailingSlash": false,
   "redirects": [
     {
+      "source": "/book",
+      "destination": "/quote.html",
+      "permanent": false
+    },
+    {
       "source": "/get/standard",
       "destination": "/standard-cleaning?offer=switch-50-credit",
       "permanent": false
